@@ -1,3 +1,13 @@
+---
+title: Hospital OPD Scheduling
+emoji: 🏥
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_file: inference.py
+pinned: false
+---
+
 # 🏥 Hospital OPD Scheduling — OpenEnv
 
 An AI environment where an agent dynamically schedules hospital OPD patients 
@@ -36,9 +46,9 @@ In busy Indian hospitals (like those in Bangalore), OPD delays occur due to:
 ## Tasks
 | Task | Doctors | Patients | Emergency Rate |
 |------|---------|----------|----------------|
-| Easy | 4 | 10 | 5% |
-| Medium | 3 | 20 | 15% |
-| Hard | 2 | 30 | 25% |
+| Easy |    4     |    10   |       5%        |
+| Medium | 3      |     20  |       15%       |
+| Hard |    2     |     30  |       25%       |
 
 ## Setup
 
@@ -47,7 +57,7 @@ pip install -r requirements.txt
 
 export API_BASE_URL="https://api.openai.com/v1"
 export MODEL_NAME="gpt-4o-mini"
-export HF_TOKEN="hf_..."
+export HF_TOKEN="your_hf_token_here"
 
 python inference.py
 ```
