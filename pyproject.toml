@@ -45,6 +45,9 @@ dev = [
     "mypy>=1.0.0",
 ]
 
+[project.scripts]
+server = "server.app:main"
+
 [project.urls]
 Homepage = "https://huggingface.co/spaces/LuqkyLuqk786/hospital-opd-scheduling"
 Repository = "https://github.com/LuckyLuck786/scalarhackathon.git"
