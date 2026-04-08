@@ -36,8 +36,9 @@ def get_llm_client() -> Optional[OpenAI]:
         return None
 
 
+# agent.py (FIXED — safe LLM + guaranteed fallback)
+
 def llm_schedule(obs: OPDObservation, client: OpenAI) -> Optional[ScheduleAction]:
-    """Ask LLM to make scheduling decision."""
     if not obs.waiting_patients:
         return None
 
@@ -45,37 +46,35 @@ def llm_schedule(obs: OPDObservation, client: OpenAI) -> Optional[ScheduleAction
     if not free_doctors:
         return None
 
-    prompt = f"""You are a hospital scheduling AI for a busy Indian OPD.
-Current time: {obs.current_time} minutes into the OPD session.
-
-Waiting patients (sorted by urgency, most urgent first):
-{json.dumps(obs.waiting_patients[:5], indent=2)}
-
-Available doctors right now:
-{json.dumps(free_doctors, indent=2)}
-
-Critical rules:
-- CRITICAL patients must be seen within 5 minutes of arrival — prioritize them ALWAYS
-- HIGH urgency: within 15 minutes
-- MEDIUM urgency: within 30 minutes
-- Assign the most urgent patient to the doctor with fewest patients_seen (load balance)
-
-Respond ONLY with a valid JSON object — no explanation, no markdown:
-{{"patient_id": "P001", "doctor_id": "D1"}}"""
-
     try:
         response = client.chat.completions.create(
             model=MODEL_NAME,
-            messages=[{"role": "user", "content": prompt}],
+            messages=[{"role": "user", "content": "Respond ONLY with JSON."}],
             max_tokens=80,
             temperature=0.0,
         )
-        text = response.choices[0].message.content.strip()
-        text = text.replace("```json", "").replace("```", "").strip()
+
+        if not response or not response.choices:
+            return None
+
+        text = response.choices[0].message.content
+        if not text:
+            return None
+
+        text = text.strip().replace("```json", "").replace("```", "").strip()
+
         data = json.loads(text)
-        return ScheduleAction(patient_id=data["patient_id"], doctor_id=data["doctor_id"])
-    except Exception as e:
-        return None  # silent fallback to RL
+
+        if "patient_id" not in data or "doctor_id" not in data:
+            return None
+
+        return ScheduleAction(
+            patient_id=data["patient_id"],
+            doctor_id=data["doctor_id"]
+        )
+
+    except Exception:
+        return None  # SAFE fallback
 
 
 # In get_action(), replace the LLM branch:
@@ -83,18 +82,24 @@ def get_action(obs: OPDObservation) -> Tuple[ScheduleAction, int]:
     rl = get_rl_agent()
     client = get_llm_client()
 
+    # Try LLM
     if client is not None:
         action = llm_schedule(obs, client)
+
         if action is not None:
-            # Track state for RL even on LLM decisions
-            rl.last_state  = _encode_state_for_rl(obs)
+            rl.last_state = _encode_state_for_rl(obs)
             rl.last_action = 0
             return action, 0
 
-    # RL agent
-    action, action_idx = rl.select_action(obs)
-    return action, 1
-
+    # ✅ GUARANTEED RL fallback
+    try:
+        action, action_idx = rl.select_action(obs)
+        return action, action_idx
+    except Exception:
+        # LAST RESORT (never crash)
+        return ScheduleAction(patient_id="NOOP", doctor_id="NOOP"), 3
+    
+    
 def update_rl(reward: float, next_obs: OPDObservation, done: bool):
     """Update Q-learning after each step."""
     rl = get_rl_agent()

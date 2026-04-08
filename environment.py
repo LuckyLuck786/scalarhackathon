@@ -81,6 +81,8 @@ class HospitalOPDEnvironment:
         return obs, {"task": self.task_difficulty, "config": self.config, "seed": self.seed}
 
     def step(self, action: ScheduleAction) -> Tuple[OPDObservation, float, bool, Dict]:
+        if action is None:
+            return self._get_observation(), -1.0, True, {"error": "None action received"}
         if not self._initialized:
             raise RuntimeError("Call reset() before step()")
 

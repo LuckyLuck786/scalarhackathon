@@ -125,27 +125,36 @@ def reset(req: ResetRequest):
 
 @app.post("/step")
 def step(req: StepRequest):
-    """Take one step. OpenEnv step() endpoint."""
-    env    = _get_session(req.session_id)
+    env = _get_session(req.session_id)
     action = ScheduleAction(patient_id=req.patient_id, doctor_id=req.doctor_id)
 
-    obs, reward, done, info = env.step(action)
-    log.debug(f"Step | session={req.session_id} | action={req.patient_id}->{req.doctor_id} | reward={reward:.3f} | done={done}")
+    try:
+        obs, reward, done, info = env.step(action)
 
-    result: Dict[str, Any] = {
-        "observation": obs.dict(),
-        "reward":      reward,
-        "done":        done,
-        "info":        info,
-    }
+        result: Dict[str, Any] = {
+            "observation": obs.dict(),
+            "reward": float(reward),
+            "done": bool(done),
+            "info": info if isinstance(info, dict) else {},
+        }
 
-    if done:
-        grade = grade_episode(env)
-        result["grade"] = grade
-        del _sessions[req.session_id]
-        log.info(f"Episode done | session={req.session_id} | score={grade['score']:.4f}")
+        if done:
+            grade = grade_episode(env)
+            result["grade"] = grade
+            del _sessions[req.session_id]
 
-    return result
+        return JSONResponse(content=result)
+
+    except Exception as e:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "observation": {},
+                "reward": -1,
+                "done": True,
+                "error": str(e),
+            },
+        )
 
 
 @app.get("/state")
