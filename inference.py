@@ -1,95 +1,132 @@
 # inference.py
 """
-Main inference script for the Hospital OPD Scheduling environment.
-Produces stdout logs in the required [START]/[STEP]/[END] format.
-MUST be named inference.py and placed in root directory.
+Inference script for Hospital OPD Scheduling Environment.
+
+STDOUT FORMAT (exact match required):
+  [START] task=<task_id> env=hospital-opd model=<model_name>
+  [STEP]  step=<n> action=<patient_id>-><doctor_id> reward=<0.00> done=<true|false> error=<msg|null>
+  [END]   success=<true|false> steps=<n> score=<0.000> rewards=<r1,r2,...>
+
+Each task score is in [0.0, 1.0].
 """
 
-import json
-import sys
 import os
+import sys
+from typing import List, Optional
+
 from environment import HospitalOPDEnvironment
-from agent import get_action
+from agent import get_action, update_rl, end_episode
 from graders import grade_episode
 from tasks import TASKS
+from models import ScheduleAction
 
-def run_task(task: dict):
+MODEL_NAME = os.environ.get("MODEL_NAME", "gpt-4o-mini")
+API_BASE_URL = os.environ.get("API_BASE_URL", "").strip()
+BENCHMARK = "hospital-opd"
+
+# ── Logging helpers (exact format required by hackathon) ─────────────────────
+
+def log_start(task: str, env: str, model: str):
+    print(f"[START] task={task} env={env} model={model}", flush=True)
+
+
+def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]):
+    error_val = error if error else "null"
+    done_val = str(done).lower()
+    print(
+        f"[STEP] step={step} action={action} reward={reward:.2f} done={done_val} error={error_val}",
+        flush=True,
+    )
+
+
+def log_end(success: bool, steps: int, score: float, rewards: List[float]):
+    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    print(
+        f"[END] success={str(success).lower()} steps={steps} score={score:.3f} rewards={rewards_str}",
+        flush=True,
+    )
+
+
+# ── Single task runner ───────────────────────────────────────────────────────
+
+def run_task(task: dict) -> float:
     difficulty = task["difficulty"]
     task_id = task["task_id"]
 
-    env = HospitalOPDEnvironment(task_difficulty=difficulty, seed=42)
+    # Dynamic seed = different patients/scenarios every run
+    env = HospitalOPDEnvironment(task_difficulty=difficulty)
     obs, info = env.reset()
 
-    # ── [START] log ──────────────────────────────────────────────────────────
-    print(json.dumps({
-        "type": "[START]",
-        "task_id": task_id,
-        "difficulty": difficulty,
-        "config": env.config,
-        "initial_observation": obs.dict()
-    }), flush=True)
+    log_start(task=task_id, env=BENCHMARK, model=MODEL_NAME)
 
+    rewards: List[float] = []
+    steps_taken = 0
     done = False
-    step_num = 0
+    success = False
 
-    while not done:
-        # Get action from agent (LLM + greedy fallback)
-        use_llm = os.environ.get("API_BASE_URL") is not None
-        action = get_action(obs, use_llm=use_llm)
+    try:
+        while not done:
+            # Get action from LLM (if available) or RL agent
+            action, source = get_action(obs)
+            action_str = f"{action.patient_id}->{action.doctor_id}"
 
-        if action is None:
-            # No action possible — advance time
-            from models import ScheduleAction
-            action = ScheduleAction(patient_id="NOOP", doctor_id="NOOP")
+            obs_next, reward, done, step_info = env.step(action)
+            steps_taken += 1
 
-        obs, reward, done, step_info = env.step(action)
-        step_num += 1
+            # Update Q-learning agent
+            update_rl(reward, obs_next, done)
 
-        # ── [STEP] log ───────────────────────────────────────────────────────
-        print(json.dumps({
-            "type": "[STEP]",
-            "step": step_num,
-            "task_id": task_id,
-            "action": action.dict(),
-            "reward": reward,
-            "done": done,
-            "observation": obs.dict(),
-            "info": step_info
-        }), flush=True)
+            error_msg = step_info.get("error") or step_info.get("warning")
 
-    # Grade the episode
-    grade = grade_episode(env)
+            log_step(
+                step=steps_taken,
+                action=action_str,
+                reward=reward,
+                done=done,
+                error=error_msg,
+            )
 
-    # ── [END] log ────────────────────────────────────────────────────────────
-    print(json.dumps({
-        "type": "[END]",
-        "task_id": task_id,
-        "difficulty": difficulty,
-        "score": grade["score"],
-        "reward": grade["reward"],
-        "details": grade
-    }), flush=True)
+            rewards.append(reward)
+            obs = obs_next
 
-    return grade
+    except Exception as exc:
+        print(f"[DEBUG] Exception during episode: {exc}", flush=True)
+    finally:
+        # Save Q-table, decay epsilon
+        avg_ep_reward = end_episode()
 
+        grade = grade_episode(env)
+        score = grade["score"]
+        success = score >= task.get("reward_threshold", 0.4)
+
+        log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
+
+        print(
+            f"[INFO] task={task_id} score={score:.4f} served={grade['patients_served']} "
+            f"unserved={grade['patients_unserved']} avg_wait={grade['avg_wait_minutes']}min "
+            f"critical_compliance={grade['critical_compliance']} rl_avg_reward={avg_ep_reward:.4f}",
+            flush=True,
+        )
+
+    return score
+
+
+# ── Main ─────────────────────────────────────────────────────────────────────
 
 def main():
-    print(f"[INFO] Starting Hospital OPD Inference", flush=True)
-    print(f"[INFO] MODEL_NAME={os.environ.get('MODEL_NAME', 'not set')}", flush=True)
-    print(f"[INFO] API_BASE_URL={os.environ.get('API_BASE_URL', 'not set')}", flush=True)
+    print(f"[INFO] Hospital OPD Inference Script", flush=True)
+    print(f"[INFO] MODEL={MODEL_NAME} | API_BASE={'SET' if API_BASE_URL else 'NOT SET — using RL agent'}", flush=True)
 
     all_scores = []
     for task in TASKS:
-        print(f"\n[INFO] Running task: {task['task_id']}", flush=True)
-        grade = run_task(task)
-        all_scores.append(grade["score"])
-        print(f"[INFO] Task {task['task_id']} score: {grade['score']}", flush=True)
+        score = run_task(task)
+        all_scores.append(score)
 
-    avg_score = sum(all_scores) / len(all_scores)
-    print(f"\n[INFO] All tasks complete. Average score: {avg_score:.4f}", flush=True)
-    return avg_score
+    avg = sum(all_scores) / len(all_scores)
+    print(f"[INFO] All tasks complete | Average score: {avg:.4f}", flush=True)
+    return avg
 
 
 if __name__ == "__main__":
-    score = main()
-    sys.exit(0 if score > 0 else 1)
+    result = main()
+    sys.exit(0 if result > 0 else 1)

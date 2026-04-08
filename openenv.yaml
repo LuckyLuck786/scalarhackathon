@@ -1,9 +1,8 @@
-# openenv.yaml
 name: hospital-opd-scheduling
 version: "1.0.0"
 description: >
-  A real-world Hospital OPD patient scheduling environment.
-  An AI agent dynamically assigns patients to doctors to minimize
+  Real-world Hospital OPD patient scheduling environment.
+  Agent dynamically assigns patients to doctors to minimize
   wait times while prioritizing critical cases.
 
 author: "Your Name"
@@ -34,12 +33,15 @@ tasks:
   - id: opd_easy
     difficulty: easy
     reward_range: [0.0, 1.0]
+    description: "4 doctors, 10 patients, 5% emergency rate"
   - id: opd_medium
     difficulty: medium
     reward_range: [0.0, 1.0]
+    description: "3 doctors, 20 patients, 15% emergency rate"
   - id: opd_hard
     difficulty: hard
     reward_range: [0.0, 1.0]
+    description: "2 doctors, 30 patients, 25% emergency rate"
 
 inference:
   script: inference.py
@@ -52,6 +54,13 @@ inference:
     start_token: "[START]"
     step_token: "[STEP]"
     end_token: "[END]"
+
+server:
+  port: 7860
+  health_endpoint: /health
+  reset_endpoint: /reset
+  step_endpoint: /step
+  state_endpoint: /state
 
 infra:
   vcpu: 2

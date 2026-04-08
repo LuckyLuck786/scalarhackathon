@@ -1,6 +1,7 @@
 # environment.py
 import random
 import numpy as np
+import time
 from typing import Dict, Any, List, Optional, Tuple
 from models import Patient, Doctor, ScheduleAction, OPDObservation, Urgency
 
@@ -8,30 +9,28 @@ URGENCY_PRIORITY = {
     Urgency.CRITICAL: 4,
     Urgency.HIGH: 3,
     Urgency.MEDIUM: 2,
-    Urgency.LOW: 1
+    Urgency.LOW: 1,
 }
 
 URGENCY_MAX_WAIT = {
-    Urgency.CRITICAL: 5,    # max 5 minutes acceptable
+    Urgency.CRITICAL: 5,
     Urgency.HIGH: 15,
     Urgency.MEDIUM: 30,
-    Urgency.LOW: 60
+    Urgency.LOW: 60,
 }
+
 
 class HospitalOPDEnvironment:
     """
     OpenEnv-compliant Hospital OPD Scheduling Environment.
-    The agent must assign waiting patients to available doctors
-    to minimize wait times and prioritize critical cases.
+    Uses a random seed derived from current time so every run is different.
     """
 
-    def __init__(self, task_difficulty: str = "easy", seed: int = 42):
+    def __init__(self, task_difficulty: str = "easy", seed: Optional[int] = None):
         self.task_difficulty = task_difficulty
-        self.seed = seed
-        self.rng = random.Random(seed)
-        self.np_rng = np.random.RandomState(seed)
+        # Dynamic seed = different output every run
+        self.seed = seed if seed is not None else int(time.time() * 1000) % 999999
 
-        # Config by difficulty
         self.config = {
             "easy":   {"num_doctors": 4, "num_patients": 10, "emergency_prob": 0.05, "time_limit": 120},
             "medium": {"num_doctors": 3, "num_patients": 20, "emergency_prob": 0.15, "time_limit": 180},
@@ -42,44 +41,44 @@ class HospitalOPDEnvironment:
         self.doctors: List[Doctor] = []
         self.waiting_patients: List[Patient] = []
         self.served_patients: List[Patient] = []
-        self.patient_queue: List[Patient] = []  # future arrivals
+        self.patient_queue: List[Patient] = []
         self.total_reward: float = 0.0
         self.step_count: int = 0
         self._initialized = False
 
     def reset(self, seed: Optional[int] = None) -> Tuple[OPDObservation, Dict]:
+        # New seed every reset for dynamic output
         if seed is not None:
             self.seed = seed
-            self.rng = random.Random(seed)
-            self.np_rng = np.random.RandomState(seed)
+        else:
+            self.seed = int(time.time() * 1000) % 999999
+
+        self.rng = random.Random(self.seed)
 
         self.current_time = 0.0
         self.step_count = 0
         self.total_reward = 0.0
         self.served_patients = []
 
-        # Create doctors
         specialties = ["General", "Cardiology", "Orthopedics", "Pediatrics", "Neurology"]
+        names = ["Sharma", "Reddy", "Patel", "Nair", "Iyer", "Mehta", "Singh", "Kumar"]
         self.doctors = [
             Doctor(
                 doctor_id=f"D{i+1}",
-                name=f"Dr. {['Sharma','Reddy','Patel','Nair','Iyer'][i % 5]}",
+                name=f"Dr. {names[i % len(names)]}",
                 specialty=specialties[i % len(specialties)],
-                available_at=0.0
+                available_at=0.0,
             )
             for i in range(self.config["num_doctors"])
         ]
 
-        # Generate patient arrivals
         self.patient_queue = self._generate_patients()
         self.waiting_patients = []
-
-        # Load initial patients who arrive at time 0
         self._advance_arrivals()
         self._initialized = True
 
         obs = self._get_observation()
-        return obs, {"task": self.task_difficulty, "config": self.config}
+        return obs, {"task": self.task_difficulty, "config": self.config, "seed": self.seed}
 
     def step(self, action: ScheduleAction) -> Tuple[OPDObservation, float, bool, Dict]:
         if not self._initialized:
@@ -88,46 +87,44 @@ class HospitalOPDEnvironment:
         reward = 0.0
         info = {}
 
-        # --- Execute action: assign patient to doctor ---
-        patient = self._find_patient(action.patient_id)
-        doctor = self._find_doctor(action.doctor_id)
-
-        if patient is None or doctor is None:
-            # Invalid action penalty
-            reward = -0.1
-            info["error"] = f"Invalid patient {action.patient_id} or doctor {action.doctor_id}"
-        elif doctor.available_at > self.current_time + 0.01:
-            # Doctor not available yet
-            reward = -0.05
-            info["warning"] = f"Doctor {action.doctor_id} not yet available"
+        if action.patient_id == "NOOP" or action.doctor_id == "NOOP":
+            # No-op: just advance time, small penalty only if patients are waiting and doctors free
+            free_docs = [d for d in self.doctors if d.available_at <= self.current_time]
+            if self.waiting_patients and free_docs:
+                reward = -0.05  # small penalty for wasting a free doctor slot
+            else:
+                reward = 0.0    # legitimate wait — no penalty
+            info["action"] = "NOOP"
         else:
-            # Valid assignment
-            wait = self.current_time - patient.arrival_time
-            patient.wait_time = wait
-            patient.assigned_doctor = action.doctor_id
-            patient.served = True
+            patient = self._find_patient(action.patient_id)
+            doctor = self._find_doctor(action.doctor_id)
 
-            # Doctor becomes free after consultation
-            doctor.available_at = max(doctor.available_at, self.current_time) + patient.estimated_consult_time
-            doctor.patients_seen += 1
+            if patient is None or doctor is None:
+                reward = -0.1
+                info["error"] = f"Invalid patient {action.patient_id} or doctor {action.doctor_id}"
+            elif doctor.available_at > self.current_time + 0.01:
+                reward = -0.05
+                info["warning"] = f"Doctor {action.doctor_id} not yet available"
+            else:
+                wait = self.current_time - patient.arrival_time
+                patient.wait_time = max(0.0, wait)
+                patient.assigned_doctor = action.doctor_id
+                patient.served = True
 
-            # Remove from waiting
-            self.waiting_patients = [p for p in self.waiting_patients if p.patient_id != action.patient_id]
-            self.served_patients.append(patient)
+                doctor.available_at = max(doctor.available_at, self.current_time) + patient.estimated_consult_time
+                doctor.patients_seen += 1
 
-            # Compute reward
-            reward = self._compute_reward(patient, wait)
-            self.total_reward += reward
-            info["assigned"] = f"{action.patient_id} → {action.doctor_id}, wait={wait:.1f}min"
+                self.waiting_patients = [p for p in self.waiting_patients if p.patient_id != action.patient_id]
+                self.served_patients.append(patient)
 
-        # --- Advance time ---
-        self.current_time += 5.0  # 5-minute timesteps
+                reward = self._compute_reward(patient, wait)
+                self.total_reward += reward
+                info["assigned"] = f"{action.patient_id} → {action.doctor_id}, wait={wait:.1f}min"
+
+        self.current_time += 5.0
         self.step_count += 1
-
-        # Bring in new arrivals
         self._advance_arrivals()
 
-        # Add random walk-in emergency
         if self.rng.random() < self.config["emergency_prob"]:
             self._add_emergency()
 
@@ -135,13 +132,13 @@ class HospitalOPDEnvironment:
         done = self._is_done()
 
         info.update({
-            "total_reward": self.total_reward,
+            "total_reward": round(self.total_reward, 4),
             "step": self.step_count,
             "served": len(self.served_patients),
-            "waiting": len(self.waiting_patients)
+            "waiting": len(self.waiting_patients),
         })
 
-        return obs, reward, done, info
+        return obs, round(reward, 4), done, info
 
     def state(self) -> Dict[str, Any]:
         return {
@@ -149,30 +146,29 @@ class HospitalOPDEnvironment:
             "step_count": self.step_count,
             "total_reward": self.total_reward,
             "task_difficulty": self.task_difficulty,
+            "seed": self.seed,
             "doctors": [d.dict() for d in self.doctors],
             "waiting_patients": [p.dict() for p in self.waiting_patients],
             "served_patients_count": len(self.served_patients),
             "queue_remaining": len(self.patient_queue),
             "avg_wait_time": self._avg_wait_time(),
-            "critical_waiting": sum(1 for p in self.waiting_patients if p.urgency == Urgency.CRITICAL)
+            "critical_waiting": sum(1 for p in self.waiting_patients if p.urgency == Urgency.CRITICAL),
         }
 
-    # ────────────────────────────────────────────
-    # Private helpers
-    # ────────────────────────────────────────────
+    # ── Private helpers ──────────────────────────────────────────────────────
 
     def _generate_patients(self) -> List[Patient]:
         patients = []
-        urgency_weights = [0.5, 0.3, 0.15, 0.05]  # low, medium, high, critical
+        urgency_weights = [0.5, 0.3, 0.15, 0.05]
         urgencies = [Urgency.LOW, Urgency.MEDIUM, Urgency.HIGH, Urgency.CRITICAL]
 
         for i in range(self.config["num_patients"]):
             arrival = self.rng.uniform(0, self.config["time_limit"] * 0.8)
             urgency = self.rng.choices(urgencies, weights=urgency_weights)[0]
             consult_time = {
-                Urgency.LOW: self.rng.uniform(5, 15),
-                Urgency.MEDIUM: self.rng.uniform(10, 20),
-                Urgency.HIGH: self.rng.uniform(15, 30),
+                Urgency.LOW:      self.rng.uniform(5, 15),
+                Urgency.MEDIUM:   self.rng.uniform(10, 20),
+                Urgency.HIGH:     self.rng.uniform(15, 30),
                 Urgency.CRITICAL: self.rng.uniform(20, 40),
             }[urgency]
 
@@ -181,7 +177,7 @@ class HospitalOPDEnvironment:
                 name=f"Patient_{i+1}",
                 urgency=urgency,
                 arrival_time=round(arrival, 1),
-                estimated_consult_time=round(consult_time, 1)
+                estimated_consult_time=round(consult_time, 1),
             ))
 
         return sorted(patients, key=lambda p: p.arrival_time)
@@ -190,10 +186,7 @@ class HospitalOPDEnvironment:
         arrived = [p for p in self.patient_queue if p.arrival_time <= self.current_time]
         self.patient_queue = [p for p in self.patient_queue if p.arrival_time > self.current_time]
         self.waiting_patients.extend(arrived)
-        # Sort by urgency priority, then arrival time
-        self.waiting_patients.sort(
-            key=lambda p: (-URGENCY_PRIORITY[p.urgency], p.arrival_time)
-        )
+        self.waiting_patients.sort(key=lambda p: (-URGENCY_PRIORITY[p.urgency], p.arrival_time))
 
     def _add_emergency(self):
         emergency = Patient(
@@ -201,7 +194,7 @@ class HospitalOPDEnvironment:
             name=f"Emergency_{self.step_count}",
             urgency=Urgency.CRITICAL,
             arrival_time=self.current_time,
-            estimated_consult_time=self.rng.uniform(20, 40)
+            estimated_consult_time=round(self.rng.uniform(20, 40), 1),
         )
         self.waiting_patients.insert(0, emergency)
 
@@ -209,19 +202,14 @@ class HospitalOPDEnvironment:
         max_acceptable = URGENCY_MAX_WAIT[patient.urgency]
         priority = URGENCY_PRIORITY[patient.urgency]
 
-        # Base reward: higher for urgent patients seen quickly
         if wait_time <= max_acceptable:
-            base = 0.5 + 0.5 * (1 - wait_time / max_acceptable)
+            base = 0.5 + 0.5 * (1.0 - wait_time / max_acceptable)
         else:
-            # Penalty proportional to how much over limit
             overage = (wait_time - max_acceptable) / max_acceptable
             base = max(-1.0, -0.5 * overage)
 
-        # Urgency multiplier
         urgency_bonus = (priority - 1) * 0.1
-
-        reward = min(1.0, base + urgency_bonus)
-        return round(reward, 4)
+        return round(min(1.0, base + urgency_bonus), 4)
 
     def _get_observation(self) -> OPDObservation:
         return OPDObservation(
@@ -232,7 +220,7 @@ class HospitalOPDEnvironment:
                     "urgency": p.urgency.value,
                     "arrival_time": p.arrival_time,
                     "wait_so_far": round(self.current_time - p.arrival_time, 1),
-                    "estimated_consult_time": p.estimated_consult_time
+                    "estimated_consult_time": p.estimated_consult_time,
                 }
                 for p in self.waiting_patients
             ],
@@ -240,9 +228,9 @@ class HospitalOPDEnvironment:
                 {
                     "doctor_id": d.doctor_id,
                     "specialty": d.specialty,
-                    "available_at": d.available_at,
+                    "available_at": round(d.available_at, 2),
                     "is_free": d.available_at <= self.current_time,
-                    "patients_seen": d.patients_seen
+                    "patients_seen": d.patients_seen,
                 }
                 for d in self.doctors
             ],
@@ -250,20 +238,14 @@ class HospitalOPDEnvironment:
             avg_wait_time=self._avg_wait_time(),
             critical_patients_waiting=sum(
                 1 for p in self.waiting_patients if p.urgency == Urgency.CRITICAL
-            )
+            ),
         )
 
-    def _find_patient(self, patient_id: str) -> Optional[Patient]:
-        for p in self.waiting_patients:
-            if p.patient_id == patient_id:
-                return p
-        return None
+    def _find_patient(self, pid: str) -> Optional[Patient]:
+        return next((p for p in self.waiting_patients if p.patient_id == pid), None)
 
-    def _find_doctor(self, doctor_id: str) -> Optional[Doctor]:
-        for d in self.doctors:
-            if d.doctor_id == doctor_id:
-                return d
-        return None
+    def _find_doctor(self, did: str) -> Optional[Doctor]:
+        return next((d for d in self.doctors if d.doctor_id == did), None)
 
     def _avg_wait_time(self) -> float:
         if not self.served_patients:
@@ -271,6 +253,7 @@ class HospitalOPDEnvironment:
         return round(sum(p.wait_time for p in self.served_patients) / len(self.served_patients), 2)
 
     def _is_done(self) -> bool:
-        no_more_patients = len(self.patient_queue) == 0 and len(self.waiting_patients) == 0
-        time_exceeded = self.current_time >= self.config["time_limit"]
-        return no_more_patients or time_exceeded
+        return (
+            (len(self.patient_queue) == 0 and len(self.waiting_patients) == 0)
+            or self.current_time >= self.config["time_limit"]
+        )
