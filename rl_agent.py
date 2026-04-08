@@ -1,11 +1,13 @@
 # rl_agent.py
+import logging
+import threading
 import json, os, random
 from typing import Optional, Tuple, Dict
 from models import OPDObservation, ScheduleAction
 
 URGENCY_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0}
 Q_TABLE_PATH = "./q_table.json"   # ← FIXED: project folder, not /tmp
-import threading
+
 _q_lock = threading.Lock()
 
 # In save_q_table():
@@ -45,23 +47,6 @@ def _get_q(q: Dict, state: Tuple, action: int) -> float:
 def _set_q(q: Dict, state: Tuple, action: int, val: float):
     q[str((state, action))] = round(val, 6)
 
-
-def load_q_table() -> Dict:
-    if os.path.exists(Q_TABLE_PATH):
-        try:
-            with open(Q_TABLE_PATH) as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
-
-
-def save_q_table(q: Dict):
-    try:
-        with open(Q_TABLE_PATH, "w") as f:
-            json.dump(q, f)
-    except Exception:
-        pass
 
 
 class QLearningAgent:
