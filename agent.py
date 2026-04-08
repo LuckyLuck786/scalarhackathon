@@ -10,6 +10,7 @@ from openai import OpenAI
 from models import OPDObservation, ScheduleAction
 from rl_agent import QLearningAgent
 from typing import Optional, Tuple
+from rl_agent import _encode_state as _encode_state_for_rl
 
 MODEL_NAME = os.environ.get("MODEL_NAME", "gpt-4o-mini")
 
@@ -77,26 +78,22 @@ Respond ONLY with a valid JSON object — no explanation, no markdown:
         return None  # silent fallback to RL
 
 
+# In get_action(), replace the LLM branch:
 def get_action(obs: OPDObservation) -> Tuple[ScheduleAction, int]:
-    """
-    Returns (ScheduleAction, action_source)
-    action_source: 0=LLM, 1=RL
-    """
     rl = get_rl_agent()
-
-    # Try LLM first if API_BASE_URL is set
     client = get_llm_client()
+
     if client is not None:
         action = llm_schedule(obs, client)
         if action is not None:
-            # Still update RL agent state tracking (without overriding LLM action)
-            rl.last_state = None  # don't update Q-table for LLM decisions
+            # Track state for RL even on LLM decisions
+            rl.last_state  = _encode_state_for_rl(obs)
+            rl.last_action = 0
             return action, 0
 
-    # Fall back to RL agent
+    # RL agent
     action, action_idx = rl.select_action(obs)
     return action, 1
-
 
 def update_rl(reward: float, next_obs: OPDObservation, done: bool):
     """Update Q-learning after each step."""

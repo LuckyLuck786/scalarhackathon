@@ -98,7 +98,11 @@ def run_task(task: dict) -> float:
         grade = grade_episode(env)
         score = grade["score"]
         success = score >= task.get("reward_threshold", 0.4)
-
+        # Print Q-table size so you can see it growing across runs
+        from rl_agent import load_q_table
+        qt = load_q_table()
+        learned_states = len([k for k in qt if not k.startswith('"__')])
+        print(f"[INFO] Q-table has {learned_states} learned state-action pairs after this episode", flush=True)
         log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
 
         print(
