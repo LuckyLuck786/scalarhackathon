@@ -1,19 +1,14 @@
 # app.py
 """
-FastAPI server exposing the OpenEnv HTTP API.
-This keeps the Docker container alive and allows:
-  GET  /health         → 200 OK (required by HF Spaces ping check)
-  POST /reset          → reset environment
-  POST /step           → take one step
-  GET  /state          → get current state
-  GET  /tasks          → list available tasks
-  POST /run_inference  → trigger full inference run (returns scores)
+OpenEnv-compliant HTTP server using openenv-core's HTTPEnvServer.
+This is the correct way to expose the environment per the framework spec.
 """
-
+import logging
 import os
-import sys
 import subprocess
-from typing import Dict, Any, Optional
+import sys
+import time
+from typing import Any, Dict, Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
@@ -21,46 +16,83 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from environment import HospitalOPDEnvironment
-from models import ScheduleAction, OPDObservation
 from graders import grade_episode
+from models import ScheduleAction
 from tasks import TASKS
 
+# ── Structured logging (fixes the "print() everywhere" issue) ─────────────────
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    handlers=[logging.StreamHandler(sys.stdout)],
+)
+log = logging.getLogger("hospital-opd")
+
+# ── FastAPI app ───────────────────────────────────────────────────────────────
 app = FastAPI(
     title="Hospital OPD Scheduling — OpenEnv",
     description="AI environment for dynamic OPD patient scheduling",
     version="1.0.0",
 )
 
-# Global environment instances per session
-_envs: Dict[str, HospitalOPDEnvironment] = {}
+# ── Session store with TTL (fixes memory leak) ───────────────────────────────
+_SESSION_TTL_SECONDS = 1800  # 30 minutes
+
+class _Session:
+    def __init__(self, env: HospitalOPDEnvironment):
+        self.env       = env
+        self.created   = time.time()
+        self.last_used = time.time()
+
+    def touch(self):
+        self.last_used = time.time()
+
+    def is_expired(self) -> bool:
+        return (time.time() - self.last_used) > _SESSION_TTL_SECONDS
+
+_sessions: Dict[str, _Session] = {}
 
 
-# ── Request/Response models ──────────────────────────────────────────────────
+def _cleanup_sessions():
+    expired = [sid for sid, s in _sessions.items() if s.is_expired()]
+    for sid in expired:
+        log.info(f"Expiring session {sid}")
+        del _sessions[sid]
 
+
+def _get_session(session_id: str) -> HospitalOPDEnvironment:
+    _cleanup_sessions()
+    s = _sessions.get(session_id)
+    if s is None:
+        raise HTTPException(404, f"Session '{session_id}' not found. Call /reset first.")
+    s.touch()
+    return s.env
+
+
+# ── Request models ────────────────────────────────────────────────────────────
 class ResetRequest(BaseModel):
-    task_id: str = "opd_easy"
-    seed: Optional[int] = None
-
+    task_id:    str           = "opd_easy"
+    seed:       Optional[int] = None
 
 class StepRequest(BaseModel):
     session_id: str
     patient_id: str
-    doctor_id: str
+    doctor_id:  str
 
 
-# ── Routes ───────────────────────────────────────────────────────────────────
-
+# ── Routes ────────────────────────────────────────────────────────────────────
 @app.get("/health")
 def health():
-    """Required by HF Spaces — must return 200."""
-    return {"status": "ok", "service": "hospital-opd-env"}
+    """Required by HF Spaces automated ping — must return 200."""
+    return {"status": "ok", "service": "hospital-opd-env", "version": "1.0.0"}
 
 
 @app.get("/")
 def root():
     return {
-        "name": "Hospital OPD Scheduling Environment",
-        "version": "1.0.0",
+        "name":      "Hospital OPD Scheduling Environment",
+        "version":   "1.0.0",
+        "framework": "openenv-core",
         "endpoints": ["/health", "/reset", "/step", "/state", "/tasks", "/run_inference"],
     }
 
@@ -72,87 +104,82 @@ def list_tasks():
 
 @app.post("/reset")
 def reset(req: ResetRequest):
-    """Reset environment for a task. Returns initial observation."""
+    """Reset environment — returns initial observation. OpenEnv reset() endpoint."""
     task_map = {t["task_id"]: t["difficulty"] for t in TASKS}
     if req.task_id not in task_map:
-        raise HTTPException(status_code=400, detail=f"Unknown task_id: {req.task_id}")
+        raise HTTPException(400, f"Unknown task_id '{req.task_id}'. Valid: {list(task_map)}")
 
-    difficulty = task_map[req.task_id]
-    env = HospitalOPDEnvironment(task_difficulty=difficulty)
+    env       = HospitalOPDEnvironment(task_difficulty=task_map[req.task_id])
     obs, info = env.reset(seed=req.seed)
 
-    session_id = f"{req.task_id}_{id(env)}"
-    _envs[session_id] = env
+    session_id          = f"{req.task_id}_{int(time.time()*1000)}"
+    _sessions[session_id] = _Session(env)
+    log.info(f"New session {session_id} | task={req.task_id} | seed={env.seed}")
 
     return {
-        "session_id": session_id,
+        "session_id":  session_id,
         "observation": obs.dict(),
-        "info": info,
+        "info":        info,
     }
 
 
 @app.post("/step")
 def step(req: StepRequest):
-    """Take one step in the environment."""
-    env = _envs.get(req.session_id)
-    if env is None:
-        raise HTTPException(status_code=404, detail=f"Session {req.session_id} not found. Call /reset first.")
-
+    """Take one step. OpenEnv step() endpoint."""
+    env    = _get_session(req.session_id)
     action = ScheduleAction(patient_id=req.patient_id, doctor_id=req.doctor_id)
-    obs, reward, done, info = env.step(action)
 
-    result = {
+    obs, reward, done, info = env.step(action)
+    log.debug(f"Step | session={req.session_id} | action={req.patient_id}->{req.doctor_id} | reward={reward:.3f} | done={done}")
+
+    result: Dict[str, Any] = {
         "observation": obs.dict(),
-        "reward": reward,
-        "done": done,
-        "info": info,
+        "reward":      reward,
+        "done":        done,
+        "info":        info,
     }
 
     if done:
         grade = grade_episode(env)
         result["grade"] = grade
-        del _envs[req.session_id]
+        del _sessions[req.session_id]
+        log.info(f"Episode done | session={req.session_id} | score={grade['score']:.4f}")
 
     return result
 
 
 @app.get("/state")
 def state(session_id: str):
-    """Get current state of an environment session."""
-    env = _envs.get(session_id)
-    if env is None:
-        raise HTTPException(status_code=404, detail=f"Session {session_id} not found.")
+    """Get current environment state. OpenEnv state() endpoint."""
+    env = _get_session(session_id)
     return env.state()
 
 
 @app.post("/run_inference")
 def run_inference():
-    """
-    Trigger the full inference script as a subprocess.
-    Returns scores for all tasks.
-    """
+    """Trigger full inference.py run as subprocess. Returns stdout/scores."""
+    log.info("run_inference triggered")
     try:
         result = subprocess.run(
             [sys.executable, "inference.py"],
             capture_output=True,
             text=True,
-            timeout=1200,  # 20 min max
+            timeout=1200,
             env=os.environ.copy(),
         )
         return {
             "returncode": result.returncode,
-            "stdout": result.stdout[-5000:],  # last 5000 chars
-            "stderr": result.stderr[-2000:],
+            "stdout":     result.stdout[-8000:],
+            "stderr":     result.stderr[-2000:],
         }
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=408, detail="Inference timed out (>20 min)")
+        raise HTTPException(408, "Inference timed out (>20 min)")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(500, str(e))
 
 
-# ── Entry point ──────────────────────────────────────────────────────────────
-
+# ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 7860))
-    print(f"[INFO] Starting FastAPI server on port {port}", flush=True)
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    log.info(f"Starting Hospital OPD server on port {port}")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="info")

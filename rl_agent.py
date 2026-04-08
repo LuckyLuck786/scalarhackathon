@@ -5,7 +5,28 @@ from models import OPDObservation, ScheduleAction
 
 URGENCY_RANK = {"critical": 3, "high": 2, "medium": 1, "low": 0}
 Q_TABLE_PATH = "./q_table.json"   # ← FIXED: project folder, not /tmp
+import threading
+_q_lock = threading.Lock()
 
+# In save_q_table():
+def save_q_table(q: Dict):
+    with _q_lock:
+        try:
+            with open(Q_TABLE_PATH, "w") as f:
+                json.dump(q, f)
+        except Exception as e:
+            logging.getLogger("rl_agent").warning(f"Could not save Q-table: {e}")
+
+# In load_q_table():
+def load_q_table() -> Dict:
+    with _q_lock:
+        if os.path.exists(Q_TABLE_PATH):
+            try:
+                with open(Q_TABLE_PATH) as f:
+                    return json.load(f)
+            except Exception:
+                pass
+    return {}
 
 def _encode_state(obs: OPDObservation) -> Tuple:
     if not obs.waiting_patients:
