@@ -74,6 +74,9 @@ class ResetRequest(BaseModel):
     task_id:    str           = "opd_easy"
     seed:       Optional[int] = None
 
+    class Config:
+        extra = "allow"
+
 class StepRequest(BaseModel):
     session_id: str
     patient_id: str
@@ -103,25 +106,34 @@ def list_tasks():
 
 
 @app.post("/reset")
-def reset(req: ResetRequest):
-    """Reset environment — returns initial observation. OpenEnv reset() endpoint."""
+def reset(request: Optional[ResetRequest] = None) -> dict:
+    """
+    Reset environment — returns initial observation. OpenEnv reset() endpoint.
+    Handles None request and defaults gracefully.
+    """
+    # Handle None request or missing task_id
+    task_id = request.task_id if (request and request.task_id) else "opd_easy"
+    seed = request.seed if (request and request.seed) else None
+    
+    # Validate task_id exists
     task_map = {t["task_id"]: t["difficulty"] for t in TASKS}
-    if req.task_id not in task_map:
-        raise HTTPException(400, f"Unknown task_id '{req.task_id}'. Valid: {list(task_map)}")
+    if task_id not in task_map:
+        raise HTTPException(400, f"Unknown task_id '{task_id}'. Valid: {list(task_map)}")
+    
+    # Create environment
+    env = HospitalOPDEnvironment(task_difficulty=task_map[task_id])
+    obs, info = env.reset(seed=seed)
 
-    env       = HospitalOPDEnvironment(task_difficulty=task_map[req.task_id])
-    obs, info = env.reset(seed=req.seed)
-
-    session_id          = f"{req.task_id}_{int(time.time()*1000)}"
+    # Create session
+    session_id = f"{task_id}_{int(time.time()*1000)}"
     _sessions[session_id] = _Session(env)
-    log.info(f"New session {session_id} | task={req.task_id} | seed={env.seed}")
+    log.info(f"New session {session_id} | task={task_id} | seed={env.seed}")
 
     return {
         "session_id":  session_id,
         "observation": obs.dict(),
         "info":        info,
     }
-
 
 @app.post("/step")
 def step(req: StepRequest):
