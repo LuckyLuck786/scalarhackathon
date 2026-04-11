@@ -198,7 +198,55 @@ def run_inference():
     except Exception as e:
         raise HTTPException(500, str(e))
 
+@app.get(
+    "/demo",
+    summary="Run a quick 3-step demo automatically",
+    description="Resets opd_easy, runs 3 steps, returns results. Use to verify everything works.",
+    tags=["System"],
+)
+def demo():
+    """
+    One-click full flow test.
+    Resets environment, runs 3 NOOP steps, returns results.
+    All 200 = everything is working.
+    """
+    # Reset
+    env      = HospitalOPDEnvironment(task_difficulty="easy")
+    obs, inf = env.reset(seed=42)
 
+    results  = []
+    action   = ScheduleAction(patient_id="NOOP", doctor_id="NOOP")
+
+    # 3 steps
+    for i in range(3):
+        # Try to assign first waiting patient to first free doctor
+        free_docs = [d for d in obs.waiting_patients]
+        free_drs  = [d for d in obs.doctors if d.get("is_free")]
+        if obs.waiting_patients and free_drs:
+            action = ScheduleAction(
+                patient_id=obs.waiting_patients[0]["patient_id"],
+                doctor_id=free_drs[0]["doctor_id"],
+            )
+        else:
+            action = ScheduleAction(patient_id="NOOP", doctor_id="NOOP")
+
+        obs, reward, done, info = env.step(action)
+        results.append({
+            "step":   i + 1,
+            "action": f"{action.patient_id}->{action.doctor_id}",
+            "reward": reward,
+            "done":   done,
+        })
+        if done:
+            break
+
+    return {
+        "status":        "ok",
+        "steps_run":     len(results),
+        "results":       results,
+        "current_time":  obs.current_time,
+        "queue_length":  obs.queue_length,
+    }
 # ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 7860))
