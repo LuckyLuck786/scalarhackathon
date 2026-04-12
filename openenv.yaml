@@ -1,67 +1,20 @@
+spec_version: 1
 name: hospital-opd-scheduling
-version: "1.0.0"
+type: environment
+runtime: docker
+app: server/app.py
+port: 7860
 description: >
   Real-world Hospital OPD patient scheduling environment.
-  Agent dynamically assigns patients to doctors to minimize
-  wait times while prioritizing critical cases.
-
-author: "Your Name"
-license: MIT
-
-environment:
-  type: sequential
-  api:
-    - step
-    - reset
-    - state
-  observation_space:
-    type: dict
-    fields:
-      current_time: float
-      waiting_patients: list
-      doctors: list
-      queue_length: int
-      avg_wait_time: float
-      critical_patients_waiting: int
-  action_space:
-    type: dict
-    fields:
-      patient_id: string
-      doctor_id: string
-
+  Agent dynamically assigns patients to doctors to minimize wait times
+  while prioritizing critical cases. Based on busy Indian hospital OPDs.
 tasks:
   - id: opd_easy
     difficulty: easy
     reward_range: [0.0, 1.0]
-    description: "4 doctors, 10 patients, 5% emergency rate"
   - id: opd_medium
     difficulty: medium
     reward_range: [0.0, 1.0]
-    description: "3 doctors, 20 patients, 15% emergency rate"
   - id: opd_hard
     difficulty: hard
     reward_range: [0.0, 1.0]
-    description: "2 doctors, 30 patients, 25% emergency rate"
-
-inference:
-  script: inference.py
-  max_runtime_minutes: 20
-  required_env_vars:
-    - API_BASE_URL
-    - MODEL_NAME
-    - HF_TOKEN
-  log_format:
-    start_token: "[START]"
-    step_token: "[STEP]"
-    end_token: "[END]"
-
-server:
-  port: 7860
-  health_endpoint: /health
-  reset_endpoint: /reset
-  step_endpoint: /step
-  state_endpoint: /state
-
-infra:
-  vcpu: 2
-  memory_gb: 8

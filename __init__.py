@@ -1,6 +1,3 @@
-"""
-Hospital OPD Scheduling Environment
-"""
-
-__version__ = "1.0.0"
-__author__ = "Shaik Luqman"
+# __init__.py
+from models import OPDAction, OPDObservation, OPDState
+__all__ = ["OPDAction", "OPDObservation", "OPDState"]

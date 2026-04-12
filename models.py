@@ -1,60 +1,13 @@
 # models.py
 from __future__ import annotations
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
-from enum import Enum
+from typing import Any, Dict, List, Optional
 
 
-class Urgency(str, Enum):
-    LOW      = "low"
-    MEDIUM   = "medium"
-    HIGH     = "high"
-    CRITICAL = "critical"
-
-
-class Patient(BaseModel):
-    patient_id:             str
-    name:                   str
-    urgency:                Urgency
-    arrival_time:           float
-    estimated_consult_time: float
-    assigned_doctor:        Optional[str] = None
-    wait_time:              float         = 0.0
-    served:                 bool          = False
-
-    model_config = {"use_enum_values": True}
-
-    def safe_dict(self) -> Dict[str, Any]:
-        """Works on both Pydantic v1 and v2."""
-        try:
-            return self.model_dump()
-        except AttributeError:
-            return self.dict()
-
-
-class Doctor(BaseModel):
-    doctor_id:     str
-    name:          str
-    specialty:     str
-    available_at:  float = 0.0
-    patients_seen: int   = 0
-
-    def safe_dict(self) -> Dict[str, Any]:
-        try:
-            return self.model_dump()
-        except AttributeError:
-            return self.dict()
-
-
-class ScheduleAction(BaseModel):
-    patient_id: str = Field(
-        default="NOOP",
-        description="Patient ID (e.g. P001, E003) or NOOP to skip",
-    )
-    doctor_id: str = Field(
-        default="NOOP",
-        description="Doctor ID (e.g. D1, D2) or NOOP to skip",
-    )
+class OPDAction(BaseModel):
+    """Action: assign a patient to a doctor."""
+    patient_id: str = Field(default="NOOP", description="Patient ID (e.g. P001) or NOOP")
+    doctor_id:  str = Field(default="NOOP", description="Doctor ID (e.g. D1) or NOOP")
 
     model_config = {
         "json_schema_extra": {
@@ -64,15 +17,28 @@ class ScheduleAction(BaseModel):
 
 
 class OPDObservation(BaseModel):
+    """Observation returned after reset() and step()."""
     current_time:              float
     waiting_patients:          List[Dict[str, Any]]
     doctors:                   List[Dict[str, Any]]
     queue_length:              int
     avg_wait_time:             float
     critical_patients_waiting: int
+    episode_id:                str = ""
 
-    def safe_dict(self) -> Dict[str, Any]:
-        try:
-            return self.model_dump()
-        except AttributeError:
-            return self.dict()
+
+class OPDState(BaseModel):
+    """Full internal state, returned by state()."""
+    episode_id:              str
+    current_time:            float
+    step_count:              int
+    total_reward:            float
+    task_difficulty:         str
+    seed:                    int
+    served_patients_count:   int
+    queue_remaining:         int
+    avg_wait_time:           float
+    critical_waiting:        int
+    doctors:                 List[Dict[str, Any]]
+    waiting_patients:        List[Dict[str, Any]]
+    config:                  Dict[str, Any]
